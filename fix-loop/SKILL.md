@@ -56,15 +56,20 @@ If no prior report exists (fresh loop, no previous review): set bug list to empt
 ### Step 3 — Fix all open bugs
 
 For each open bug Proby flagged:
-1. Locate the file and line(s) in `{REPO_PATH}`.
-2. Apply the fix directly (Edit tool, or spawn a coding-agent subagent for complex multi-file changes).
-3. Run tests: `cd {REPO_PATH} && npm test 2>&1 | tail -20` (adjust for the actual test runner). If tests fail, fix them too.
-4. Commit: `git -C {REPO_PATH} commit -am "fix: <bug-id> <short description>"`.
-5. Push: `git -C {REPO_PATH} push`.
+1. Set linked issue Notion status to **In Progress** (use the Notion sync snippet below).
+2. Locate the file and line(s) in `{REPO_PATH}`.
+3. Apply the fix directly (Edit tool, or spawn a coding-agent subagent for complex multi-file changes).
+4. Run tests: `cd {REPO_PATH} && npm test 2>&1 | tail -20` (adjust for the actual test runner). If tests fail, fix them too.
+5. Commit: `git -C {REPO_PATH} commit -am "fix: <bug-id> <short description>"`.
+6. Push: `git -C {REPO_PATH} push`.
 
 **Skip step 3 on Round 1 when bug list is empty** — go straight to step 4 for Proby's discovery pass.
 
 For complex changes, spawn a coding-agent subagent scoped to `{REPO_PATH}` and wait for it to finish before continuing.
+
+### Step 3.5 — Set Notion status to Testing
+
+Before spawning Proby, set the linked issue's Notion status to **Testing** using the Notion sync snippet below.
 
 ### Step 4 — Spawn Proby review
 
@@ -127,6 +132,39 @@ Proby handles the merge, branch deletion, and local repo reset. Post to #dashy a
 **`RESULT == BUGS_FOUND` and `ROUND == MAX_ROUNDS`:**
 Post to #dashy and stop:
 > ⚠️ fix-loop hit max rounds ({MAX_ROUNDS}) on PR#{PR_NUM}. Still open: `{BUG_LIST}`. Stopping — need your guidance, Marcos.
+
+---
+
+## Notion Backlog Sync
+
+Use this snippet to update the Notion status for the issue linked to the PR. Run it whenever the lifecycle step changes (In Progress when fixing, Testing before Proby, Done is handled automatically by GH Actions on merge).
+
+```bash
+NOTION_KEY=$(cat ~/.config/notion/api_key)
+PR_BODY=$(gh pr view {PR_NUM} --repo {REPO} --json body --jq '.body')
+ISSUE_NUM=$(echo "$PR_BODY" | grep -oiP '(?i)(?:closes?|fix(?:es)?|resolves?)\s+#\K\d+' | head -1)
+if [ -z "$ISSUE_NUM" ]; then
+  ISSUE_NUM=$(echo "$PR_BODY" | grep -oiP '(?<=GitHub Issue: #)\d+' | head -1)
+fi
+if [ -n "$ISSUE_NUM" ]; then
+  RESPONSE=$(curl -s -X POST "https://api.notion.com/v1/data_sources/fb17a60a-f9d5-47fd-948f-38908da96535/query" \
+    -H "Authorization: Bearer $NOTION_KEY" \
+    -H "Notion-Version: 2025-09-03" \
+    -H "Content-Type: application/json" \
+    -d "{\"filter\": {\"property\": \"GitHub Issue\", \"number\": {\"equals\": $ISSUE_NUM}}}")
+  PAGE_ID=$(echo "$RESPONSE" | python3 -c "import json,sys; r=json.load(sys.stdin).get('results',[]); print(r[0]['id'] if r else '')")
+  if [ -n "$PAGE_ID" ]; then
+    curl -s -X PATCH "https://api.notion.com/v1/pages/$PAGE_ID" \
+      -H "Authorization: Bearer $NOTION_KEY" \
+      -H "Notion-Version: 2025-09-03" \
+      -H "Content-Type: application/json" \
+      -d "{\"properties\": {\"Status\": {\"select\": {\"name\": \"{STATUS}\"}}}}"
+    echo "Notion: issue #$ISSUE_NUM → {STATUS}"
+  fi
+fi
+```
+
+Replace `{STATUS}` with: `In Progress` (step 3), `Testing` (step 3.5).
 
 ---
 
